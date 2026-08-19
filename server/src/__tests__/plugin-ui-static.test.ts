@@ -34,22 +34,42 @@ function createPluginPackage(source = "export default {};\n") {
   return packageRoot;
 }
 
-function readyPlugin(packageRoot: string) {
-  mockRegistry.getById.mockResolvedValue({
+const pluginKey = "paperclip.example";
+
+function pluginRecord(packageRoot: string) {
+  return {
     id: pluginId,
-    pluginKey: "paperclip.example",
+    pluginKey,
     packageName: "paperclip-plugin-example",
     packagePath: packageRoot,
     version: "1.0.0",
     status: "ready",
     manifestJson: {
-      id: "paperclip.example",
+      id: pluginKey,
       entrypoints: {
         ui: "./dist/ui",
       },
     },
-  });
+  };
+}
+
+function readyPlugin(packageRoot: string) {
+  mockRegistry.getById.mockResolvedValue(pluginRecord(packageRoot));
   mockRegistry.getByKey.mockResolvedValue(null);
+}
+
+/**
+ * Simulates Drizzle's wrapping of the raw Postgres driver error: the thrown
+ * error's own `.code` is undefined, and the real SQLSTATE only lives on
+ * `.cause.code`.
+ */
+function invalidUuidSyntaxError() {
+  const error = new Error('Failed query: select * from "plugins" where "id" = $1');
+  (error as { cause?: unknown }).cause = {
+    code: "22P02",
+    message: "invalid input syntax for type uuid",
+  };
+  return error;
 }
 
 function boardActor(companyIds: string[]) {
@@ -107,6 +127,20 @@ describe("plugin UI static route", () => {
     expect(res.status).toBe(200);
     expect(res.text).toContain("static-bundle");
     expect(mockRegistry.getConfig).not.toHaveBeenCalled();
+  });
+
+  it("falls back to plugin-key lookup when :pluginId is not a UUID", async () => {
+    const packageRoot = createPluginPackage("export const marker = 'static-bundle';\n");
+    mockRegistry.getById.mockRejectedValue(invalidUuidSyntaxError());
+    mockRegistry.getByKey.mockResolvedValue(pluginRecord(packageRoot));
+    const app = await createApp({ type: "none", source: "none" });
+
+    const res = await request(app).get(`/_plugins/${pluginKey}/ui/index.js`);
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("static-bundle");
+    expect(mockRegistry.getById).toHaveBeenCalledWith(pluginKey);
+    expect(mockRegistry.getByKey).toHaveBeenCalledWith(pluginKey);
   });
 
   it("requires authentication before reading company-scoped devUiUrl config", async () => {
